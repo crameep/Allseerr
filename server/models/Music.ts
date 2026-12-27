@@ -47,6 +47,12 @@ export interface MusicDetails {
   artistCredit: string;
   genres: string[];
   tracks: MusicTrack[];
+  // Set when the track list could not be read, so an empty `tracks` does not
+  // mean the album has none
+  tracksUnavailable?: boolean;
+  // Set when MusicBrainz could not answer and the album was read from the
+  // default Lidarr server instead
+  metadataSource?: 'lidarr';
   links: MusicLink[];
   posterPath?: string | null;
   artistThumb?: string | null;
@@ -84,7 +90,15 @@ export interface ArtistDetails {
   artistBackdrop?: string | null;
   releaseGroups: AlbumResult[];
   typeCounts: Record<string, number>;
+  // As many as MusicBrainz lists. Read from Lidarr, as many as `releaseGroups`
+  // holds, since Lidarr does not tell how many there are.
   totalReleaseGroups: number;
+  // Set when `releaseGroups` is only what Lidarr could name, not the whole
+  // discography
+  releaseGroupsIncomplete?: boolean;
+  // Set when MusicBrainz could not answer and the artist was read from the
+  // default Lidarr server instead
+  metadataSource?: 'lidarr';
   // Whether the current user follows the artist through their watchlist
   onUserWatchlist?: boolean;
 }
@@ -194,7 +208,7 @@ export const mapMusicDetails = (
     secondaryTypes: releaseGroup['secondary-types'] ?? [],
     disambiguation: releaseGroup.disambiguation || undefined,
     releaseDate: releaseGroup['first-release-date'] || undefined,
-    releaseId: release?.id,
+    releaseId: release?.id || undefined,
     artist: {
       id: artistCredit[0]?.artist.id ?? '',
       name: artistCredit[0]?.artist.name ?? '',

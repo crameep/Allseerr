@@ -330,3 +330,150 @@ describe('LidarrAPI.forEachArtistAlbums', () => {
     );
   });
 });
+
+describe('LidarrAPI metadata lookups', () => {
+  type Request = {
+    method: string;
+    url: string;
+    params?: unknown;
+    timeout?: number;
+  };
+
+  /**
+   * A Lidarr client that records every HTTP call and answers reads from
+   * `answer`. Anything but a read throws.
+   */
+  const metadataApi = (answer: (url: string) => unknown) => {
+    const lidarr = new LidarrAPI({
+      url: 'http://localhost:8686/api/v1',
+      apiKey: 'test-key',
+    });
+    const requests: Request[] = [];
+    const http = (lidarr as unknown as { axios: Record<string, unknown> })
+      .axios;
+
+    http.get = async (
+      url: string,
+      config?: { params?: unknown; timeout?: number }
+    ) => {
+      requests.push({
+        method: 'get',
+        url,
+        params: config?.params,
+        timeout: config?.timeout,
+      });
+      const data = answer(url);
+      if (data instanceof Error) {
+        throw data;
+      }
+      return { data };
+    };
+    for (const method of ['post', 'put', 'delete']) {
+      http[method] = async (url: string) => {
+        requests.push({ method, url });
+        throw new Error(`${method} ${url} must not be sent to read metadata`);
+      };
+    }
+
+    return { lidarr, requests };
+  };
+
+  // A lookup answer is kept by its term, so every test asks about its own id
+  const mbid = (n: number) => `0000000${n}-aaaa-4aaa-8aaa-00000000000${n}`;
+
+  it('looks up an artist by MusicBrainz ID, reading only and within 4 seconds', async () => {
+    const { lidarr, requests } = metadataApi(() => [
+      { id: 0, artistName: 'The Testers', foreignArtistId: mbid(1) },
+    ]);
+
+    const artist = await lidarr.lookupArtist(mbid(1));
+
+    assert.strictEqual(artist?.artistName, 'The Testers');
+    assert.deepStrictEqual(requests, [
+      {
+        method: 'get',
+        url: '/artist/lookup',
+        params: { term: `lidarr:${mbid(1)}` },
+        timeout: 4000,
+      },
+    ]);
+  });
+
+  it('looks up an album by MusicBrainz ID, reading only and within 4 seconds', async () => {
+    const { lidarr, requests } = metadataApi(() => [
+      { id: 0, title: 'First Light', foreignAlbumId: mbid(2) },
+    ]);
+
+    const album = await lidarr.lookupAlbum(mbid(2));
+
+    assert.strictEqual(album?.title, 'First Light');
+    assert.deepStrictEqual(requests, [
+      {
+        method: 'get',
+        url: '/album/lookup',
+        params: { term: `lidarr:${mbid(2)}` },
+        timeout: 4000,
+      },
+    ]);
+  });
+
+  it('answers undefined for an id Lidarr has nothing for, and asks again next time', async () => {
+    const { lidarr, requests } = metadataApi(() => []);
+
+    assert.strictEqual(await lidarr.lookupArtist(mbid(3)), undefined);
+    assert.strictEqual(await lidarr.lookupAlbum(mbid(3)), undefined);
+    assert.strictEqual(await lidarr.lookupAlbum(mbid(3)), undefined);
+    assert.strictEqual(requests.length, 3);
+  });
+
+  it('does not take another artist or album for the one asked', async () => {
+    const { lidarr } = metadataApi((url) =>
+      url === '/artist/lookup'
+        ? [{ id: 0, artistName: 'Somebody Else', foreignArtistId: mbid(5) }]
+        : [{ id: 0, title: 'Something Else', foreignAlbumId: mbid(5) }]
+    );
+
+    assert.strictEqual(await lidarr.lookupArtist(mbid(4)), undefined);
+    assert.strictEqual(await lidarr.lookupAlbum(mbid(4)), undefined);
+  });
+
+  it('throws when the lookup fails, without the address or key of the server', async () => {
+    const { lidarr } = metadataApi(
+      () => new Error('Request failed with status code 503')
+    );
+
+    await assert.rejects(lidarr.lookupAlbum(mbid(6)), (e: Error) => {
+      assert.match(e.message, /Failed to look up metadata: .*503/);
+      assert.doesNotMatch(e.message, /test-key|localhost/);
+      return true;
+    });
+    await assert.rejects(lidarr.lookupArtist(mbid(6)), /Failed to look up/);
+  });
+
+  it('keeps a lookup that found something for the next page', async () => {
+    const { lidarr, requests } = metadataApi(() => [
+      { id: 0, title: 'First Light', foreignAlbumId: mbid(7) },
+    ]);
+
+    await lidarr.lookupAlbum(mbid(7));
+    await lidarr.lookupAlbum(mbid(7));
+
+    assert.strictEqual(requests.length, 1);
+  });
+
+  it('reads the tracks and albums of the library within 4 seconds', async () => {
+    const { lidarr, requests } = metadataApi((url) =>
+      url === '/track' ? [{ id: 1, title: 'First Song' }] : [fakeAlbum()]
+    );
+
+    const tracks = await lidarr.getAlbumTracks(42);
+    const albums = await lidarr.getArtistAlbumMetadata(7);
+
+    assert.strictEqual(tracks[0].title, 'First Song');
+    assert.strictEqual(albums[0].foreignAlbumId, ALBUM_MBID);
+    assert.deepStrictEqual(requests, [
+      { method: 'get', url: '/track', params: { albumId: 42 }, timeout: 4000 },
+      { method: 'get', url: '/album', params: { artistId: 7 }, timeout: 4000 },
+    ]);
+  });
+});

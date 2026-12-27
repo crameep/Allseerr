@@ -117,6 +117,44 @@ export interface LidarrSearchResult {
   };
 }
 
+/**
+ * An artist as Lidarr's metadata service describes it. `id` is 0 unless the
+ * artist is in the Lidarr library.
+ */
+export type LidarrArtistMetadata = LidarrArtist & {
+  artistType?: string | null;
+  sortName?: string | null;
+  disambiguation?: string;
+  overview?: string;
+  ended?: boolean;
+  genres?: string[];
+};
+
+/**
+ * An album as Lidarr's metadata service describes it. `id` is 0 unless the
+ * album is in the Lidarr library. It lists releases but no tracks.
+ */
+export type LidarrAlbumMetadata = Omit<LidarrAlbum, 'artist'> & {
+  secondaryTypes?: string[];
+  disambiguation?: string;
+  genres?: string[];
+  links?: LidarrLink[];
+  artist?: LidarrArtistMetadata;
+};
+
+/** A track of an album in the Lidarr library, of the release Lidarr picked */
+export interface LidarrTrack {
+  id: number;
+  title: string;
+  trackNumber?: string;
+  absoluteTrackNumber?: number;
+  mediumNumber?: number;
+  // In ms
+  duration?: number;
+  foreignTrackId?: string;
+  foreignRecordingId?: string;
+}
+
 export interface MetadataProfile {
   id: number;
   name: string;
@@ -125,6 +163,15 @@ export interface MetadataProfile {
 // Longest a /search is waited for, in ms. It stands in for a MusicBrainz
 // search that already failed, inside the time the combined search gives music.
 const SEARCH_TIMEOUT_MS = 4000;
+
+// Longest each metadata read made in place of MusicBrainz is waited for, in
+// ms: a page that already waited on MusicBrainz should not wait long again
+const METADATA_TIMEOUT_MS = 4000;
+// How long a metadata lookup answer is kept, in seconds
+const METADATA_TTL = 300;
+
+const hasAnswers = (answers: unknown[]): boolean =>
+  Array.isArray(answers) && answers.length > 0;
 
 // Artists whose albums are read at the same time
 const ALBUM_FETCH_CONCURRENCY = 4;
@@ -283,6 +330,112 @@ class LidarrAPI extends ServarrBase<{ albumId: number }> {
       return Array.isArray(response.data) ? response.data : [];
     } catch (e) {
       throw new Error(`[Lidarr] Failed to search: ${e.message}`, { cause: e });
+    }
+  }
+
+  /**
+   * Asks Lidarr's metadata service about an artist or album. Only reads:
+   * nothing is added to Lidarr. An answer that found something is kept for
+   * a few minutes.
+   */
+  private async lookup<T>(
+    endpoint: '/artist/lookup' | '/album/lookup',
+    term: string
+  ): Promise<T[]> {
+    try {
+      const answers = await this.get<T[]>(
+        endpoint,
+        { params: { term }, timeout: METADATA_TIMEOUT_MS },
+        METADATA_TTL,
+        { keep: hasAnswers }
+      );
+
+      return Array.isArray(answers) ? answers : [];
+    } catch (e) {
+      throw new Error(`[Lidarr] Failed to look up metadata: ${e.message}`, {
+        cause: e,
+      });
+    }
+  }
+
+  /**
+   * An artist by its MusicBrainz ID, whether or not it is in the Lidarr
+   * library. Undefined when Lidarr's metadata service has no such artist;
+   * a lookup that failed is thrown.
+   */
+  public async lookupArtist(
+    mbid: string
+  ): Promise<LidarrArtistMetadata | undefined> {
+    const artists = await this.lookup<LidarrArtistMetadata>(
+      '/artist/lookup',
+      `lidarr:${mbid}`
+    );
+
+    return artists.find(
+      (artist) => artist.foreignArtistId?.toLowerCase() === mbid.toLowerCase()
+    );
+  }
+
+  /**
+   * An album by its MusicBrainz release group ID, whether or not it is in
+   * the Lidarr library. Undefined when Lidarr's metadata service has no such
+   * album; a lookup that failed is thrown.
+   */
+  public async lookupAlbum(
+    mbid: string
+  ): Promise<LidarrAlbumMetadata | undefined> {
+    const albums = await this.lookup<LidarrAlbumMetadata>(
+      '/album/lookup',
+      `lidarr:${mbid}`
+    );
+
+    return albums.find(
+      (album) => album.foreignAlbumId?.toLowerCase() === mbid.toLowerCase()
+    );
+  }
+
+  /**
+   * Albums matching a text, from Lidarr's metadata service. A search, so it
+   * answers with its best matches and not with every album there is.
+   */
+  public async lookupAlbums(term: string): Promise<LidarrAlbumMetadata[]> {
+    return this.lookup<LidarrAlbumMetadata>('/album/lookup', term);
+  }
+
+  /**
+   * The albums Lidarr holds of an artist in its library, as its metadata
+   * profile selects them
+   */
+  public async getArtistAlbumMetadata(
+    artistId: number
+  ): Promise<LidarrAlbumMetadata[]> {
+    try {
+      const response = await this.axios.get<LidarrAlbumMetadata[]>('/album', {
+        params: { artistId },
+        timeout: METADATA_TIMEOUT_MS,
+      });
+
+      return Array.isArray(response.data) ? response.data : [];
+    } catch (e) {
+      throw new Error(`[Lidarr] Failed to retrieve albums: ${e.message}`, {
+        cause: e,
+      });
+    }
+  }
+
+  /** The tracks of an album in the Lidarr library, by its Lidarr id */
+  public async getAlbumTracks(albumId: number): Promise<LidarrTrack[]> {
+    try {
+      const response = await this.axios.get<LidarrTrack[]>('/track', {
+        params: { albumId },
+        timeout: METADATA_TIMEOUT_MS,
+      });
+
+      return Array.isArray(response.data) ? response.data : [];
+    } catch (e) {
+      throw new Error(`[Lidarr] Failed to retrieve tracks: ${e.message}`, {
+        cause: e,
+      });
     }
   }
 
