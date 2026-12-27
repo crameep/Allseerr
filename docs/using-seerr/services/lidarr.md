@@ -8,7 +8,7 @@ sidebar_position: 1
 
 Adding a [Lidarr](https://lidarr.audio/) server turns on music in Allseerr: the Music space in the navigation, album and artist pages, music in search and the music rows on the home page. Users request **albums**; Allseerr adds the artist to Lidarr if needed and monitors only the albums that were requested.
 
-Music metadata comes from public sources, not from Lidarr: [MusicBrainz](https://musicbrainz.org) for search, albums, track lists and artists, [Cover Art Archive](https://coverartarchive.org) for album covers, [TheAudioDB](https://www.theaudiodb.com) for artist images and biographies, and [ListenBrainz](https://listenbrainz.org) for popular albums, new releases and similar artists. No accounts or API keys are needed for any of them.
+Music metadata comes from public sources, not from Lidarr: [MusicBrainz](https://musicbrainz.org) for search, albums, track lists and artists, [Cover Art Archive](https://coverartarchive.org) for album covers, [TheAudioDB](https://www.theaudiodb.com) for artist images and biographies, and [ListenBrainz](https://listenbrainz.org) for popular albums, new releases and similar artists. No accounts or API keys are needed for any of them. While MusicBrainz refuses searches, the first page of a music search is asked from the default Lidarr server's search instead (Lidarr's metadata service, with the same MusicBrainz IDs), so the search text is then sent to Lidarr.
 
 ## Adding the server
 

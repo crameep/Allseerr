@@ -49,7 +49,7 @@ const getErrorMessage = (error: unknown): string =>
 // lookups by id keep answering. Searches are kept under their own health key,
 // so a run of refused searches pauses searching only and album and artist
 // pages still load.
-export const MUSICBRAINZ_SEARCH_SERVICE = 'https://musicbrainz.org (search)';
+const MUSICBRAINZ_SEARCH_SERVICE = 'https://musicbrainz.org (search)';
 
 /**
  * The client MusicBrainz searches go through
@@ -64,6 +64,10 @@ class MusicBrainzSearch extends ExternalAPI {
         nodeCache: cacheManager.getCache('musicbrainz').data,
         publicCatalog: true,
         serviceKey: MUSICBRAINZ_SEARCH_SERVICE,
+        // A refused search is asked from Lidarr instead (see
+        // musicSearchFallback), so one more try is enough: further tries
+        // mostly use up the time a search has while MusicBrainz sheds load.
+        busyRetries: 1,
         rateLimit: {
           maxRequests: MAX_RPS,
           maxRPS: MAX_RPS,
@@ -82,7 +86,13 @@ class MusicBrainzSearch extends ExternalAPI {
 }
 
 class MusicBrainz extends ExternalAPI {
-  private searchClient = new MusicBrainzSearch();
+  private searchClient?: MusicBrainzSearch;
+
+  // Made on the first search: most clients only ever look up by id and
+  // need no second connection and rate limiter
+  private get searches(): MusicBrainzSearch {
+    return (this.searchClient ??= new MusicBrainzSearch());
+  }
 
   constructor() {
     super(
@@ -110,7 +120,7 @@ class MusicBrainz extends ExternalAPI {
     offset?: number;
   }): Promise<MbAlbumDetails[]> {
     try {
-      const data = await this.searchClient.find<{
+      const data = await this.searches.find<{
         'release-groups': MbAlbumDetails[];
       }>(
         '/release-group',
@@ -141,7 +151,7 @@ class MusicBrainz extends ExternalAPI {
     offset?: number;
   }): Promise<MbArtistDetails[]> {
     try {
-      const data = await this.searchClient.find<{
+      const data = await this.searches.find<{
         artists: MbArtistDetails[];
       }>(
         '/artist',

@@ -107,7 +107,7 @@ export interface LidarrCalendarAlbum extends Omit<LidarrAlbum, 'artist'> {
 export interface LidarrSearchResult {
   foreignId: string;
   artist?: LidarrArtist & {
-    artistType?: string;
+    artistType?: string | null;
     sortName?: string | null;
     disambiguation?: string;
   };
@@ -121,6 +121,10 @@ export interface MetadataProfile {
   id: number;
   name: string;
 }
+
+// Longest a /search is waited for, in ms. It stands in for a MusicBrainz
+// search that already failed, inside the time the combined search gives music.
+const SEARCH_TIMEOUT_MS = 4000;
 
 // Artists whose albums are read at the same time
 const ALBUM_FETCH_CONCURRENCY = 4;
@@ -268,11 +272,18 @@ class LidarrAPI extends ServarrBase<{ albumId: number }> {
    * answers with MusicBrainz IDs without going through musicbrainz.org
    */
   public async search(term: string): Promise<LidarrSearchResult[]> {
-    const response = await this.axios.get<LidarrSearchResult[]>('/search', {
-      params: { term },
-    });
+    try {
+      const response = await this.axios.get<LidarrSearchResult[]>('/search', {
+        params: { term },
+        // Asked while a search is already waiting on MusicBrainz, so it
+        // gets less time than the usual request timeout
+        timeout: SEARCH_TIMEOUT_MS,
+      });
 
-    return Array.isArray(response.data) ? response.data : [];
+      return Array.isArray(response.data) ? response.data : [];
+    } catch (e) {
+      throw new Error(`[Lidarr] Failed to search: ${e.message}`, { cause: e });
+    }
   }
 
   public async getAlbumByForeignAlbumId(mbid: string): Promise<LidarrAlbum> {
