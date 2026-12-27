@@ -57,6 +57,8 @@ const messages = defineMessages(
     nothingtorequest:
       'Everything this artist released is already requested, available or blocklisted.',
     noreleases: 'MusicBrainz lists no releases for this artist.',
+    incomplete:
+      'MusicBrainz is not answering right now, so only the releases Lidarr could name are listed. This is not the whole discography.',
     truncated:
       'Showing {shown, number} of {total, number} releases. The rest are on MusicBrainz.',
     requestadmin: 'These requests will be approved automatically.',
@@ -85,6 +87,8 @@ interface DiscographyResponse {
   artistName: string;
   releaseGroups: AlbumResult[];
   totalReleaseGroups: number;
+  // Set while MusicBrainz cannot answer and the list is what Lidarr could name
+  releaseGroupsIncomplete?: boolean;
 }
 
 interface DiscographyRequestModalProps {
@@ -310,7 +314,12 @@ const DiscographyRequestModal = ({
           {intl.formatMessage(messages.noreleases)}
         </p>
       )}
-      {nothingToRequest && (
+      {data?.releaseGroupsIncomplete && (
+        <p className="mt-4 text-gray-300">
+          {intl.formatMessage(messages.incomplete)}
+        </p>
+      )}
+      {nothingToRequest && !data?.releaseGroupsIncomplete && (
         <p className="mt-4 text-gray-300">
           {intl.formatMessage(messages.nothingtorequest)}
         </p>

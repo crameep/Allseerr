@@ -32,6 +32,7 @@ import {
   refreshIntervalHelper,
 } from '@app/utils/refreshIntervalHelper';
 import { isNotFound } from '@app/utils/requestNotFound';
+import { isTitleUnavailable } from '@app/utils/titleUnavailable';
 import { Menu, MenuButton, MenuItem, MenuItems } from '@headlessui/react';
 import {
   ArrowPathIcon,
@@ -122,6 +123,7 @@ const messages = defineMessages('components.Allseerr.RequestList', {
   failedModify: 'Something went wrong while modifying the request.',
   removeMediaError: 'Something went wrong while removing the media.',
   mediaNotFound: '{mediaType} Not Found',
+  mediaUnavailable: '{mediaType} Unavailable',
   tmdbId: 'TMDB ID {id}',
   tvdbId: 'TheTVDB ID {id}',
   unknownTitle: 'Unknown Title',
@@ -604,6 +606,8 @@ interface RequestCardErrorProps {
   requestData?: RequestData;
   revalidateList: () => void;
   showRequester: boolean;
+  // The title could not be read right now, which is not a missing title
+  unavailable?: boolean;
 }
 
 /** Card for a request whose title could not be loaded. */
@@ -611,6 +615,7 @@ const RequestCardError = ({
   requestData,
   revalidateList,
   showRequester,
+  unavailable,
 }: RequestCardErrorProps) => {
   const intl = useIntl();
   const { hasPermission } = useUser();
@@ -632,21 +637,24 @@ const RequestCardError = ({
     <div className={`${cardShell} ring-1 ring-[#f2b0aa]/40`}>
       {requestData && <TypeLine request={requestData} />}
       <div className="text-[17px] font-bold text-as-ink">
-        {intl.formatMessage(messages.mediaNotFound, {
-          mediaType: intl.formatMessage(
-            requestData
-              ? requestData.type === 'movie'
-                ? globalMessages.movie
-                : requestData.type === 'music'
-                  ? globalMessages.album
-                  : requestData.type === 'book'
-                    ? globalMessages.book
-                    : requestData.type === 'comic'
-                      ? globalMessages.comic
-                      : globalMessages.tvshow
-              : globalMessages.request
-          ),
-        })}
+        {intl.formatMessage(
+          unavailable ? messages.mediaUnavailable : messages.mediaNotFound,
+          {
+            mediaType: intl.formatMessage(
+              requestData
+                ? requestData.type === 'movie'
+                  ? globalMessages.movie
+                  : requestData.type === 'music'
+                    ? globalMessages.album
+                    : requestData.type === 'book'
+                      ? globalMessages.book
+                      : requestData.type === 'comic'
+                        ? globalMessages.comic
+                        : globalMessages.tvshow
+                : globalMessages.request
+            ),
+          }
+        )}
       </div>
       {requestData && hasPermission(Permission.MANAGE_REQUESTS) && (
         <div className="flex flex-col text-sm text-as-ink-soft">
@@ -857,6 +865,7 @@ const RequestCard = ({
         requestData={requestData}
         revalidateList={revalidateList}
         showRequester={showRequester}
+        unavailable={isTitleUnavailable(error)}
       />
     );
   }
