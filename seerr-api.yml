@@ -3459,7 +3459,14 @@ components:
           example: '1997-05-21'
         releaseId:
           type: string
-          description: MusicBrainz release whose track list is shown
+          description: MusicBrainz release whose track list is shown. Left out when the tracks were read from Lidarr, which does not tell which release they are of.
+        tracksUnavailable:
+          type: boolean
+          description: Set to `true` when the track list could not be read, so an empty `tracks` does not mean the album has no tracks. Always set when `metadataSource` is.
+        metadataSource:
+          type: string
+          enum: [lidarr]
+          description: Only set when MusicBrainz could not answer and the album was read from the default Lidarr server's metadata lookup instead.
         artist:
           type: object
           properties:
@@ -3587,6 +3594,14 @@ components:
             type: number
         totalReleaseGroups:
           type: number
+          description: How many release groups MusicBrainz lists. Read from Lidarr, the number of `releaseGroups` returned, since Lidarr does not tell how many there are.
+        releaseGroupsIncomplete:
+          type: boolean
+          description: Only set, to `true`, when `releaseGroups` is what Lidarr could name and not the whole discography.
+        metadataSource:
+          type: string
+          enum: [lidarr]
+          description: Only set when MusicBrainz could not answer and the artist was read from the default Lidarr server's metadata lookup instead.
     Genre:
       type: object
       properties:
@@ -15069,7 +15084,12 @@ paths:
   /music/{musicId}:
     get:
       summary: Get album details
-      description: Returns album details from MusicBrainz in a JSON object, with its cover, track list and request status.
+      description: |
+        Returns album details from MusicBrainz in a JSON object, with its cover, track list and request status.
+
+        While MusicBrainz cannot answer (it is busy, paused or unreachable), the album is read from the default Lidarr server's metadata lookup instead, under the same MusicBrainz IDs and with the same request status, and `metadataSource` is `lidarr`. Nothing is added to Lidarr for this. Lidarr only holds the tracks of albums in its library, so `tracks` is empty and `tracksUnavailable` is `true` for any other album, and there is no Wikipedia extract.
+
+        Only an ID that is not a MusicBrainz ID, or that MusicBrainz answers it does not have, is 404. When neither MusicBrainz nor Lidarr can answer, the answer is 503 (or 502 when musicbrainz.org cannot be reached) with the reason.
       tags:
         - music
       parameters:
@@ -15087,6 +15107,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/MusicDetails'
+        '404':
+          description: Not a MusicBrainz ID, or MusicBrainz has no such album
+        '503':
+          description: MusicBrainz is not answering and the default Lidarr server could not answer in its place
   /nobookends/directory:
     get:
       summary: Answer the NoBookEnds directory check
@@ -16045,7 +16069,12 @@ paths:
   /artist/{artistId}:
     get:
       summary: Get artist details
-      description: Returns artist details and discography from MusicBrainz in a JSON object.
+      description: |
+        Returns artist details and discography from MusicBrainz in a JSON object.
+
+        While MusicBrainz cannot answer (it is busy, paused or unreachable), the artist is read from the default Lidarr server's metadata lookup instead, under the same MusicBrainz IDs, whether or not the artist is in Lidarr, and `metadataSource` is `lidarr`. Nothing is added to Lidarr for this. Lidarr does not tell the country, area or dates of an artist, and it cannot list every album of an artist: `releaseGroups` then holds the albums, EPs and singles of its library and what its album search finds for the artist's name, and `releaseGroupsIncomplete` is `true`. That list can be empty without the artist having no releases.
+
+        Only an ID that is not a MusicBrainz ID, or that MusicBrainz answers it does not have, is 404. When neither MusicBrainz nor Lidarr can answer, the answer is 503 (or 502 when musicbrainz.org cannot be reached) with the reason.
       tags:
         - music
       parameters:
@@ -16063,10 +16092,17 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ArtistDetails'
+        '404':
+          description: Not a MusicBrainz ID, or MusicBrainz has no such artist
+        '503':
+          description: MusicBrainz is not answering and the default Lidarr server could not answer in its place
   /artist/{artistId}/discography:
     get:
       summary: Get the discography of an artist
-      description: Returns all release groups of an artist from MusicBrainz, newest first, up to 2500, for requesting them in one go.
+      description: |
+        Returns all release groups of an artist from MusicBrainz, newest first, up to 2500, for requesting them in one go.
+
+        While MusicBrainz cannot answer, the release groups are read from the default Lidarr server as for the artist details: only the ones Lidarr could name, with `releaseGroupsIncomplete` set to `true` and `metadataSource` set to `lidarr`. When Lidarr can name none, the answer is 503 rather than an empty discography.
       tags:
         - music
       parameters:
@@ -16098,6 +16134,17 @@ paths:
                   totalReleaseGroups:
                     type: number
                     example: 120
+                  releaseGroupsIncomplete:
+                    type: boolean
+                    description: Only set, to `true`, when `releaseGroups` is what Lidarr could name and not the whole discography.
+                  metadataSource:
+                    type: string
+                    enum: [lidarr]
+                    description: Only set when MusicBrainz could not answer and the release groups were read from the default Lidarr server instead.
+        '404':
+          description: Not a MusicBrainz ID, or MusicBrainz has no such artist
+        '503':
+          description: MusicBrainz is not answering and the default Lidarr server could not list any release group in its place
   /artist/{artistId}/similar:
     get:
       summary: Get similar artists

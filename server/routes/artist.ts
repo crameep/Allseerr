@@ -1,6 +1,9 @@
 import ListenBrainzAPI from '@server/api/listenbrainz';
 import MusicBrainz, { describeMusicBrainzError } from '@server/api/musicbrainz';
-import type { MbReleaseGroup } from '@server/api/musicbrainz/interfaces';
+import type {
+  MbArtist,
+  MbReleaseGroup,
+} from '@server/api/musicbrainz/interfaces';
 import TheAudioDb from '@server/api/theaudiodb';
 import { FollowType } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
@@ -10,6 +13,8 @@ import {
   DISCOGRAPHY_RELEASE_GROUP_PAGES,
   getArtistReleaseGroups,
 } from '@server/lib/catalogs';
+import type { LidarrArtistFallback } from '@server/lib/musicMetadataFallback';
+import { getLidarrArtist } from '@server/lib/musicMetadataFallback';
 import { isOnUserWatchlist } from '@server/lib/watchlistStatus';
 import logger from '@server/logger';
 import { mapAlbumResult, mapArtistDetails } from '@server/models/Music';
@@ -39,6 +44,66 @@ export const getReleaseGroupType = (releaseGroup: MbReleaseGroup): string =>
 const byReleaseDate = (a: MbReleaseGroup, b: MbReleaseGroup) =>
   (b['first-release-date'] ?? '').localeCompare(a['first-release-date'] ?? '');
 
+interface ArtistCatalog {
+  artist: MbArtist;
+  releaseGroups: MbReleaseGroup[];
+  total: number;
+  // Set when MusicBrainz could not answer and Lidarr did
+  lidarrArtist?: LidarrArtistFallback;
+}
+
+/**
+ * An artist and its release groups from MusicBrainz. While MusicBrainz
+ * cannot answer either of them, both are read from the default Lidarr
+ * server's metadata lookup instead, under the same ids. Lidarr names only
+ * some of the albums of an artist, so that list is not the whole discography.
+ */
+const getArtistCatalog = async (
+  musicbrainz: MusicBrainz,
+  artistId: string,
+  maxPages?: number
+): Promise<ArtistCatalog> => {
+  try {
+    const artist = await musicbrainz.getArtist({ artistId });
+
+    return {
+      artist,
+      ...(await getArtistReleaseGroups(musicbrainz, artist.id, maxPages)),
+    };
+  } catch (e) {
+    // An artist MusicBrainz does not have stays not found. Any other failure
+    // says nothing about the artist, so Lidarr is asked for it.
+    const lidarrArtist =
+      describeMusicBrainzError(e, 'artist').status === 404
+        ? undefined
+        : await getLidarrArtist(artistId);
+
+    if (!lidarrArtist) {
+      throw e;
+    }
+
+    logger.info('MusicBrainz could not answer, artist read from Lidarr', {
+      label: 'API',
+      errorMessage: e.message,
+      artistId,
+    });
+
+    return {
+      artist: lidarrArtist.artist,
+      releaseGroups: lidarrArtist.releaseGroups,
+      total: lidarrArtist.releaseGroups.length,
+      lidarrArtist,
+    };
+  }
+};
+
+// What an answer read from Lidarr adds, so its list of albums is not taken
+// for the whole discography
+const lidarrAnswer = {
+  metadataSource: 'lidarr',
+  releaseGroupsIncomplete: true,
+} as const;
+
 /**
  * Artist details and discography, by MusicBrainz artist id
  */
@@ -51,11 +116,8 @@ artistRoutes.get<{ id: string }>('/:id', async (req, res, next) => {
   const theAudioDb = new TheAudioDb();
 
   try {
-    const artist = await musicbrainz.getArtist({ artistId: req.params.id });
-    const { releaseGroups, total } = await getArtistReleaseGroups(
-      musicbrainz,
-      artist.id
-    );
+    const { artist, releaseGroups, total, lidarrArtist } =
+      await getArtistCatalog(musicbrainz, req.params.id);
 
     releaseGroups.sort(byReleaseDate);
 
@@ -72,24 +134,27 @@ artistRoutes.get<{ id: string }>('/:id', async (req, res, next) => {
           })
         : [],
       theAudioDb.getArtistImages(artist.id).catch(() => null),
-      musicbrainz
-        .getArtistWikipediaExtract({
-          artistMbid: artist.id,
-          language: req.locale,
-        })
-        .catch(() => null),
+      // MusicBrainz is not asked for more while it is not answering
+      lidarrArtist
+        ? null
+        : musicbrainz
+            .getArtistWikipediaExtract({
+              artistMbid: artist.id,
+              language: req.locale,
+            })
+            .catch(() => null),
     ]);
 
     // MusicBrainz serves the Wikipedia extract from its website, which can
     // sit behind a browser check. TheAudioDB has the same text as a fallback,
-    // without a Wikipedia link.
+    // without a Wikipedia link, and after it the description Lidarr has.
     let wikipedia = extract;
 
     if (!wikipedia) {
-      const biography = await theAudioDb.getArtistBiography(
-        artist.id,
-        req.locale
-      );
+      const biography =
+        (await theAudioDb
+          .getArtistBiography(artist.id, req.locale)
+          .catch(() => null)) ?? lidarrArtist?.overview;
       wikipedia = biography
         ? { title: artist.name, url: '', content: biography }
         : null;
@@ -129,6 +194,7 @@ artistRoutes.get<{ id: string }>('/:id', async (req, res, next) => {
       ),
       typeCounts,
       totalReleaseGroups: total,
+      ...(lidarrArtist ? lidarrAnswer : {}),
       onUserWatchlist,
     });
   } catch (e) {
@@ -153,12 +219,22 @@ artistRoutes.get<{ id: string }>('/:id/discography', async (req, res, next) => {
   const musicbrainz = new MusicBrainz();
 
   try {
-    const artist = await musicbrainz.getArtist({ artistId: req.params.id });
-    const { releaseGroups, total } = await getArtistReleaseGroups(
-      musicbrainz,
-      artist.id,
-      DISCOGRAPHY_RELEASE_GROUP_PAGES
-    );
+    const { artist, releaseGroups, total, lidarrArtist } =
+      await getArtistCatalog(
+        musicbrainz,
+        req.params.id,
+        DISCOGRAPHY_RELEASE_GROUP_PAGES
+      );
+
+    // Lidarr naming no album of the artist does not mean there is none, so
+    // the answer is that MusicBrainz could not be asked
+    if (lidarrArtist && releaseGroups.length === 0) {
+      return next({
+        status: 503,
+        message:
+          'MusicBrainz is not answering right now and Lidarr could not list the albums of this artist, so this discography could not be loaded. Try again in a minute.',
+      });
+    }
 
     releaseGroups.sort(byReleaseDate);
 
@@ -174,6 +250,7 @@ artistRoutes.get<{ id: string }>('/:id/discography', async (req, res, next) => {
         mapAlbumResult(releaseGroup, mediaMap.get(releaseGroup.id))
       ),
       totalReleaseGroups: total,
+      ...(lidarrArtist ? lidarrAnswer : {}),
     });
   } catch (e) {
     logger.warn('Something went wrong retrieving artist discography', {
