@@ -100,6 +100,23 @@ export interface LidarrCalendarAlbum extends Omit<LidarrAlbum, 'artist'> {
   };
 }
 
+/**
+ * One answer of Lidarr's /search: an artist or an album from Lidarr's
+ * metadata server, keyed by its MusicBrainz ID
+ */
+export interface LidarrSearchResult {
+  foreignId: string;
+  artist?: LidarrArtist & {
+    artistType?: string;
+    sortName?: string | null;
+    disambiguation?: string;
+  };
+  album?: LidarrAlbum & {
+    secondaryTypes?: string[];
+    disambiguation?: string;
+  };
+}
+
 export interface MetadataProfile {
   id: number;
   name: string;
@@ -244,6 +261,18 @@ class LidarrAPI extends ServarrBase<{ albumId: number }> {
         cause: e,
       });
     }
+  }
+
+  /**
+   * Searches artists and albums through Lidarr's metadata server, which
+   * answers with MusicBrainz IDs without going through musicbrainz.org
+   */
+  public async search(term: string): Promise<LidarrSearchResult[]> {
+    const response = await this.axios.get<LidarrSearchResult[]>('/search', {
+      params: { term },
+    });
+
+    return Array.isArray(response.data) ? response.data : [];
   }
 
   public async getAlbumByForeignAlbumId(mbid: string): Promise<LidarrAlbum> {

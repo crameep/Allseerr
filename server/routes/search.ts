@@ -1,4 +1,8 @@
 import MusicBrainz from '@server/api/musicbrainz';
+import type {
+  MbAlbumResult,
+  MbArtistResult,
+} from '@server/api/musicbrainz/interfaces';
 import TheAudioDb from '@server/api/theaudiodb';
 import TheMovieDb from '@server/api/themoviedb';
 import type { TmdbSearchMultiResponse } from '@server/api/themoviedb/interfaces';
@@ -15,6 +19,7 @@ import {
   getHiddenMediaTypes,
   isResultShown,
 } from '@server/lib/hiddenMediaTypes';
+import { searchLidarrMetadata } from '@server/lib/musicSearchFallback';
 import { rankMusicResult } from '@server/lib/musicSearchRank';
 import { searchNarrators } from '@server/lib/narrators';
 import { findSearchProvider } from '@server/lib/search';
@@ -55,14 +60,48 @@ export const searchMusic = async ({
   const theAudioDb = new TheAudioDb();
   const offset = (page - 1) * MUSIC_PAGE_SIZE;
 
-  const [albums, artists] = await Promise.all([
-    musicbrainz
-      .searchAlbum({ query, limit: MUSIC_PAGE_SIZE, offset })
-      .catch(() => []),
-    musicbrainz
-      .searchArtist({ query, limit: MUSIC_PAGE_SIZE, offset })
-      .catch(() => []),
+  const [albumSearch, artistSearch] = await Promise.allSettled([
+    musicbrainz.searchAlbum({ query, limit: MUSIC_PAGE_SIZE, offset }),
+    musicbrainz.searchArtist({ query, limit: MUSIC_PAGE_SIZE, offset }),
   ]);
+
+  let albums: MbAlbumResult[] =
+    albumSearch.status === 'fulfilled' ? albumSearch.value : [];
+  let artists: MbArtistResult[] =
+    artistSearch.status === 'fulfilled' ? artistSearch.value : [];
+
+  // MusicBrainz sheds search load with 503s for minutes at a time while its
+  // lookups keep answering. Lidarr's metadata server answers the same
+  // MusicBrainz IDs, so a failed search is asked there instead of showing
+  // nothing. Only the first page: Lidarr's search is not paged.
+  if (
+    page === 1 &&
+    (albumSearch.status === 'rejected' || artistSearch.status === 'rejected')
+  ) {
+    const fallback = await searchLidarrMetadata(query);
+
+    if (fallback) {
+      logger.warn('MusicBrainz search failed, used Lidarr search instead', {
+        label: 'Search',
+        query,
+        errorMessage: [albumSearch, artistSearch]
+          .map((search) =>
+            search.status === 'rejected'
+              ? (search.reason as Error)?.message
+              : undefined
+          )
+          .filter(Boolean)
+          .join('; '),
+      });
+
+      if (albumSearch.status === 'rejected') {
+        albums = fallback.albums;
+      }
+      if (artistSearch.status === 'rejected') {
+        artists = fallback.artists;
+      }
+    }
+  }
 
   const albumIds = albums.map((album) => album.id);
 
