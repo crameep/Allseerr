@@ -32,6 +32,7 @@ import {
   refreshIntervalHelper,
 } from '@app/utils/refreshIntervalHelper';
 import { isNotFound } from '@app/utils/requestNotFound';
+import { isTitleUnavailable } from '@app/utils/titleUnavailable';
 import {
   ArrowPathIcon,
   CheckIcon,
@@ -70,6 +71,7 @@ const messages = defineMessages('components.RequestList.RequestItem', {
   modified: 'Modified',
   modifieduserdate: '{date} by {user}',
   mediaerror: '{mediaType} Not Found',
+  mediaunavailable: '{mediaType} Unavailable',
   editrequest: 'Edit Request',
   deleterequest: 'Delete Request',
   cancelRequest: 'Cancel Request',
@@ -135,11 +137,14 @@ const getMediaPath = (request: NonFunctionProperties<MediaRequest>): string =>
 interface RequestItemErrorProps {
   requestData?: NonFunctionProperties<MediaRequest>;
   revalidateList: () => void;
+  // The title could not be read right now, which is not a missing title
+  unavailable?: boolean;
 }
 
 const RequestItemError = ({
   requestData,
   revalidateList,
+  unavailable,
 }: RequestItemErrorProps) => {
   const intl = useIntl();
   const { hasPermission } = useUser();
@@ -169,21 +174,24 @@ const RequestItemError = ({
       <div className="flex w-full flex-col justify-between overflow-hidden sm:flex-row">
         <div className="flex w-full flex-col justify-center overflow-hidden pl-4 pr-4 sm:pr-0 xl:w-7/12 2xl:w-2/3">
           <div className="flex text-lg font-bold text-white xl:text-xl">
-            {intl.formatMessage(messages.mediaerror, {
-              mediaType: intl.formatMessage(
-                requestData?.type
-                  ? requestData?.type === 'movie'
-                    ? globalMessages.movie
-                    : requestData?.type === 'music'
-                      ? globalMessages.album
-                      : requestData?.type === 'book'
-                        ? globalMessages.book
-                        : requestData?.type === 'comic'
-                          ? globalMessages.comic
-                          : globalMessages.tvshow
-                  : globalMessages.request
-              ),
-            })}
+            {intl.formatMessage(
+              unavailable ? messages.mediaunavailable : messages.mediaerror,
+              {
+                mediaType: intl.formatMessage(
+                  requestData?.type
+                    ? requestData?.type === 'movie'
+                      ? globalMessages.movie
+                      : requestData?.type === 'music'
+                        ? globalMessages.album
+                        : requestData?.type === 'book'
+                          ? globalMessages.book
+                          : requestData?.type === 'comic'
+                            ? globalMessages.comic
+                            : globalMessages.tvshow
+                    : globalMessages.request
+                ),
+              }
+            )}
           </div>
           {requestData && hasPermission(Permission.MANAGE_REQUESTS) && (
             <>
@@ -499,6 +507,7 @@ const RequestItem = ({ request, revalidateList }: RequestItemProps) => {
       <RequestItemError
         requestData={requestData}
         revalidateList={revalidateList}
+        unavailable={isTitleUnavailable(error)}
       />
     );
   }

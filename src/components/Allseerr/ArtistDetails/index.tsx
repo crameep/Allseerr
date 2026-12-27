@@ -43,6 +43,8 @@ const messages = defineMessages('components.Allseerr.ArtistDetails', {
   activeyears: 'Active {beginYear} - {endYear}',
   activesince: 'Active since {beginYear}',
   nodiscography: 'MusicBrainz lists no releases for this artist.',
+  incompletediscography:
+    'MusicBrainz is not answering right now, so only the releases Lidarr could name are shown. This is not the whole discography.',
   showmore: 'Show {count, number} more',
   truncateddiscography:
     'Showing {shown, number} of {total, number} releases. The rest are on MusicBrainz.',
@@ -234,7 +236,12 @@ const ArtistDetails = () => {
       </TitleHero>
 
       <div className="flex flex-col gap-[34px] px-4 pt-[34px] lg:px-10">
-        {groupedReleases.length === 0 && (
+        {data.releaseGroupsIncomplete && (
+          <p className="text-as-ink-muted">
+            {intl.formatMessage(messages.incompletediscography)}
+          </p>
+        )}
+        {groupedReleases.length === 0 && !data.releaseGroupsIncomplete && (
           <p className="text-as-ink-muted">
             {intl.formatMessage(messages.nodiscography)}
           </p>

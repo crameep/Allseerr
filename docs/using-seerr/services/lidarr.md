@@ -10,6 +10,14 @@ Adding a [Lidarr](https://lidarr.audio/) server turns on music in Allseerr: the 
 
 Music metadata comes from public sources, not from Lidarr: [MusicBrainz](https://musicbrainz.org) for search, albums, track lists and artists, [Cover Art Archive](https://coverartarchive.org) for album covers, [TheAudioDB](https://www.theaudiodb.com) for artist images and biographies, and [ListenBrainz](https://listenbrainz.org) for popular albums, new releases and similar artists. No accounts or API keys are needed for any of them. While MusicBrainz refuses searches, the first page of a music search is asked from the default Lidarr server's search instead (Lidarr's metadata service, with the same MusicBrainz IDs), so the search text is then sent to Lidarr.
 
+Album and artist pages, and the cards of music requests, fall back the same way. While MusicBrainz cannot answer, they are read from the default Lidarr server's metadata lookup, under the same MusicBrainz IDs and with the same request status. Nothing is added to Lidarr and no download is started for this. What Lidarr cannot tell is left out rather than guessed:
+
+- The track list is only shown for albums that are already in Lidarr. Other albums say that the track list is not available.
+- An artist page lists only the releases Lidarr can name (the ones in its library, and what its album search finds for the artist's name), and says that this is not the whole discography. The same goes for **Request Discography**.
+- An artist's country, area and dates and the Wikipedia extract are missing.
+
+When Lidarr cannot answer either, or no Lidarr server is the default, the page says that MusicBrainz is not answering and a request card reads **Album Unavailable**. Only an album or artist MusicBrainz answers it does not have shows as not found.
+
 ## Adding the server
 
 Go to **Settings &rarr; Services** and click **Add Lidarr Server**.
