@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { before, beforeEach, describe, it, mock } from 'node:test';
+import { afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 
 import CoverArtArchive from '@server/api/coverartarchive';
 import ListenBrainzAPI from '@server/api/listenbrainz';
@@ -13,6 +13,8 @@ import type {
   MbRelease,
   MbReleaseGroup,
 } from '@server/api/musicbrainz/interfaces';
+import type { LidarrSearchResult } from '@server/api/servarr/lidarr';
+import LidarrAPI from '@server/api/servarr/lidarr';
 import TheAudioDb from '@server/api/theaudiodb';
 import TheMovieDb from '@server/api/themoviedb';
 import type { TmdbSearchMultiResponse } from '@server/api/themoviedb/interfaces';
@@ -579,6 +581,160 @@ describe('GET /search (music)', () => {
       'https://r2.theaudiodb.com/thumb.jpg'
     );
     assert.strictEqual(res.body.results[1].artistName, 'Radiohead');
+  });
+
+  describe('while MusicBrainz cannot search', () => {
+    const BUSY = new Error(
+      '[MusicBrainz] Failed to search albums: Request failed with status code 503'
+    );
+    const lidarrServer = {
+      id: 0,
+      name: 'Lidarr',
+      hostname: 'lidarr',
+      port: 8686,
+      apiKey: 'test-key',
+      useSsl: false,
+      baseUrl: '',
+      isDefault: true,
+    } as LidarrSettings;
+    const lidarrAnswer: LidarrSearchResult[] = [
+      {
+        foreignId: ARTIST_MBID,
+        artist: {
+          id: 0,
+          artistName: 'Radiohead',
+          foreignArtistId: ARTIST_MBID,
+          monitored: false,
+          artistType: 'Group',
+        },
+      },
+      {
+        foreignId: ALBUM_MBID,
+        album: {
+          id: 0,
+          mbId: '',
+          title: 'OK Computer',
+          monitored: false,
+          artistId: 0,
+          foreignAlbumId: ALBUM_MBID,
+          titleSlug: '',
+          profileId: 0,
+          duration: 0,
+          albumType: 'Album',
+          secondaryTypes: [],
+          releaseDate: '1997-05-21T00:00:00Z',
+          artist: {
+            id: 0,
+            artistName: 'Radiohead',
+            foreignArtistId: ARTIST_MBID,
+            monitored: false,
+          },
+        },
+      },
+      // Lidarr answers without a MusicBrainz ID are left out
+      {
+        foreignId: 'not-an-mbid',
+        album: {
+          id: 0,
+          mbId: '',
+          title: 'Bootleg',
+          monitored: false,
+          artistId: 0,
+          foreignAlbumId: 'not-an-mbid',
+          titleSlug: '',
+          profileId: 0,
+          duration: 0,
+          albumType: 'Album',
+        },
+      },
+    ];
+    let lidarrSearches: string[];
+    const mocks: { mock: { restore: () => void } }[] = [];
+
+    beforeEach(() => {
+      lidarrSearches = [];
+      mocks.push(
+        mock.method(MusicBrainz.prototype, 'searchAlbum', async () => {
+          throw BUSY;
+        }),
+        mock.method(MusicBrainz.prototype, 'searchArtist', async () => {
+          throw BUSY;
+        }),
+        mock.method(LidarrAPI.prototype, 'search', async (term: string) => {
+          lidarrSearches.push(term);
+          return lidarrAnswer;
+        })
+      );
+    });
+
+    afterEach(() => {
+      while (mocks.length) {
+        mocks.pop()?.mock.restore();
+      }
+    });
+
+    it('finds albums and artists through Lidarr instead', async () => {
+      getSettings().lidarr = [lidarrServer];
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      assert.deepStrictEqual(
+        res.body.results.map(
+          (result: { mediaType: string; id: string }) =>
+            `${result.mediaType}:${result.id}`
+        ),
+        [`artist:${ARTIST_MBID}`, `album:${ALBUM_MBID}`]
+      );
+      assert.strictEqual(res.body.results[1].title, 'OK Computer');
+      assert.strictEqual(res.body.results[1].artistName, 'Radiohead');
+      assert.strictEqual(res.body.results[1].artistId, ARTIST_MBID);
+      assert.strictEqual(res.body.results[1].releaseDate, '1997-05-21');
+    });
+
+    it('only asks Lidarr for the side MusicBrainz could not answer', async () => {
+      getSettings().lidarr = [lidarrServer];
+      mocks.pop()?.mock.restore();
+      mocks.pop()?.mock.restore();
+      mocks.push(
+        mock.method(LidarrAPI.prototype, 'search', async (term: string) => {
+          lidarrSearches.push(term);
+          return lidarrAnswer.filter((result) => result.album);
+        })
+      );
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      // The artist still comes from MusicBrainz, the album from Lidarr
+      assert.deepStrictEqual(
+        res.body.results.map(
+          (result: { mediaType: string }) => result.mediaType
+        ),
+        ['artist', 'album']
+      );
+      assert.strictEqual(res.body.results[0].score, 100);
+    });
+
+    it('answers with nothing when Lidarr cannot search either', async () => {
+      getSettings().lidarr = [lidarrServer];
+      mocks.pop()?.mock.restore();
+      mocks.push(
+        mock.method(LidarrAPI.prototype, 'search', async () => {
+          throw new Error('connect ECONNREFUSED');
+        })
+      );
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(res.body.results, []);
+    });
   });
 });
 
