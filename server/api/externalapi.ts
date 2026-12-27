@@ -58,6 +58,10 @@ export interface ExternalAPIOptions {
   // last good answer for up to a week meanwhile. Never for per-user or local
   // services, where a paused connection test would be confusing.
   publicCatalog?: boolean;
+  // Health key the pause above is kept under, when one part of a service
+  // fails on its own (MusicBrainz sheds search load while its lookups keep
+  // answering). Defaults to the origin of the base URL.
+  serviceKey?: string;
   // Wait before asking a busy public catalog again, in ms (tests use 0)
   busyRetryDelay?: number;
 }
@@ -87,7 +91,7 @@ class ExternalAPI {
     });
     this.axios.interceptors.request.use(proxyRequestInterceptor);
     this.axios.interceptors.request.use(userAgentRequestInterceptor);
-    this.service = getServiceKey(baseUrl);
+    this.service = options.serviceKey ?? getServiceKey(baseUrl);
     this.publicCatalog = options.publicCatalog ?? false;
     this.busyRetryDelay = options.busyRetryDelay ?? BUSY_RETRY_DELAY;
 
