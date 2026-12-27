@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
 
+import {
+  assertServiceAvailable,
+  recordServiceFailure,
+  resetServiceHealth,
+} from '@server/api/externalApiHealth';
 import MusicBrainz from '.';
+
+type Client = { axios: Record<string, unknown>; service: string };
+
+const searchClientOf = (musicbrainz: MusicBrainz): Client =>
+  (musicbrainz as unknown as { searchClient: Client }).searchClient;
 
 /**
  * A MusicBrainz client whose searches are answered in turn from the given
@@ -10,10 +20,8 @@ import MusicBrainz from '.';
 const createApi = (answers: unknown[]) => {
   const musicbrainz = new MusicBrainz();
   const calls: string[] = [];
-  const http = (musicbrainz as unknown as { axios: Record<string, unknown> })
-    .axios;
 
-  http.get = async (url: string) => {
+  searchClientOf(musicbrainz).axios.get = async (url: string) => {
     calls.push(url);
     return { data: answers[Math.min(calls.length, answers.length) - 1] };
   };
@@ -56,5 +64,31 @@ describe('MusicBrainz search caching', () => {
     await musicbrainz.searchArtist({ query });
     assert.deepEqual(await musicbrainz.searchArtist({ query }), [artist]);
     assert.equal(calls.length, 1);
+  });
+});
+
+describe('MusicBrainz search health', () => {
+  afterEach(() => {
+    resetServiceHealth();
+  });
+
+  it('pauses only searching while searches are refused, so pages still load', () => {
+    const musicbrainz = new MusicBrainz();
+    const lookups = (musicbrainz as unknown as Client).service;
+    const searches = searchClientOf(musicbrainz).service;
+    const busy = Object.assign(
+      new Error('Request failed with status code 503'),
+      { isAxiosError: true, response: { status: 503, headers: {} } }
+    );
+
+    assert.notEqual(searches, lookups);
+
+    // A run of refused searches, enough to pause a service
+    for (let i = 0; i < 10; i++) {
+      recordServiceFailure(searches, busy);
+    }
+
+    assert.throws(() => assertServiceAvailable(searches));
+    assert.doesNotThrow(() => assertServiceAvailable(lookups));
   });
 });

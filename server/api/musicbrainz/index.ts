@@ -45,7 +45,45 @@ export const headers: Record<string, string> = {
 const getErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : 'Unknown error';
 
+// MusicBrainz sheds search load (503 for minutes at a time) while its
+// lookups by id keep answering. Searches are kept under their own health key,
+// so a run of refused searches pauses searching only and album and artist
+// pages still load.
+export const MUSICBRAINZ_SEARCH_SERVICE = 'https://musicbrainz.org (search)';
+
+/**
+ * The client MusicBrainz searches go through
+ */
+class MusicBrainzSearch extends ExternalAPI {
+  constructor() {
+    super(
+      BASE_URL,
+      {},
+      {
+        headers,
+        nodeCache: cacheManager.getCache('musicbrainz').data,
+        publicCatalog: true,
+        serviceKey: MUSICBRAINZ_SEARCH_SERVICE,
+        rateLimit: {
+          maxRequests: MAX_RPS,
+          maxRPS: MAX_RPS,
+        },
+      }
+    );
+  }
+
+  public find<T>(
+    endpoint: string,
+    params: Record<string, string>,
+    keep: (data: T) => boolean
+  ): Promise<T> {
+    return this.get<T>(endpoint, { params }, CACHE_TTL, { keep });
+  }
+}
+
 class MusicBrainz extends ExternalAPI {
+  private searchClient = new MusicBrainzSearch();
+
   constructor() {
     super(
       BASE_URL,
@@ -72,20 +110,17 @@ class MusicBrainz extends ExternalAPI {
     offset?: number;
   }): Promise<MbAlbumDetails[]> {
     try {
-      const data = await this.get<{
+      const data = await this.searchClient.find<{
         'release-groups': MbAlbumDetails[];
       }>(
         '/release-group',
         {
-          params: {
-            query,
-            fmt: 'json',
-            limit: String(limit),
-            offset: String(offset),
-          },
+          query,
+          fmt: 'json',
+          limit: String(limit),
+          offset: String(offset),
         },
-        CACHE_TTL,
-        { keep: hasResults('release-groups') }
+        hasResults('release-groups')
       );
 
       return data['release-groups'] ?? [];
@@ -106,20 +141,17 @@ class MusicBrainz extends ExternalAPI {
     offset?: number;
   }): Promise<MbArtistDetails[]> {
     try {
-      const data = await this.get<{
+      const data = await this.searchClient.find<{
         artists: MbArtistDetails[];
       }>(
         '/artist',
         {
-          params: {
-            query,
-            fmt: 'json',
-            limit: String(limit),
-            offset: String(offset),
-          },
+          query,
+          fmt: 'json',
+          limit: String(limit),
+          offset: String(offset),
         },
-        CACHE_TTL,
-        { keep: hasResults('artists') }
+        hasResults('artists')
       );
 
       return data.artists ?? [];
