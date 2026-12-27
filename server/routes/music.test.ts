@@ -22,6 +22,7 @@ import { MediaStatus, MediaType } from '@server/constants/media';
 import { getRepository } from '@server/datasource';
 import Media from '@server/entity/Media';
 import MetadataAlbum from '@server/entity/MetadataAlbum';
+import { resetMusicSearchFallbackCache } from '@server/lib/musicSearchFallback';
 import type { LidarrSettings } from '@server/lib/settings';
 import { getSettings } from '@server/lib/settings';
 import { checkUser } from '@server/middleware/auth';
@@ -648,29 +649,52 @@ describe('GET /search (music)', () => {
         },
       },
     ];
+    type Restorable = { mock: { restore: () => void } };
+
     let lidarrSearches: string[];
-    const mocks: { mock: { restore: () => void } }[] = [];
+    let lidarrSearch: () => Promise<LidarrSearchResult[]>;
+    let albumMock: Restorable;
+    let artistMock: Restorable;
+    let lidarrMock: Restorable;
+
+    const idsOf = (res: { body: { results: unknown[] } }): string[] =>
+      (res.body.results as { mediaType: string; id: string }[]).map(
+        (result) => `${result.mediaType}:${result.id}`
+      );
 
     beforeEach(() => {
+      resetMusicSearchFallbackCache();
       lidarrSearches = [];
-      mocks.push(
-        mock.method(MusicBrainz.prototype, 'searchAlbum', async () => {
+      lidarrSearch = async () => lidarrAnswer;
+      albumMock = mock.method(
+        MusicBrainz.prototype,
+        'searchAlbum',
+        async () => {
           throw BUSY;
-        }),
-        mock.method(MusicBrainz.prototype, 'searchArtist', async () => {
+        }
+      );
+      artistMock = mock.method(
+        MusicBrainz.prototype,
+        'searchArtist',
+        async () => {
           throw BUSY;
-        }),
-        mock.method(LidarrAPI.prototype, 'search', async (term: string) => {
+        }
+      );
+      lidarrMock = mock.method(
+        LidarrAPI.prototype,
+        'search',
+        async (term: string) => {
           lidarrSearches.push(term);
-          return lidarrAnswer;
-        })
+          return lidarrSearch();
+        }
       );
     });
 
     afterEach(() => {
-      while (mocks.length) {
-        mocks.pop()?.mock.restore();
-      }
+      albumMock.mock.restore();
+      artistMock.mock.restore();
+      lidarrMock.mock.restore();
+      resetMusicSearchFallbackCache();
     });
 
     it('finds albums and artists through Lidarr instead', async () => {
@@ -681,29 +705,66 @@ describe('GET /search (music)', () => {
 
       assert.strictEqual(res.status, 200);
       assert.deepStrictEqual(lidarrSearches, ['radiohead']);
-      assert.deepStrictEqual(
-        res.body.results.map(
-          (result: { mediaType: string; id: string }) =>
-            `${result.mediaType}:${result.id}`
-        ),
-        [`artist:${ARTIST_MBID}`, `album:${ALBUM_MBID}`]
-      );
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        `album:${ALBUM_MBID}`,
+      ]);
       assert.strictEqual(res.body.results[1].title, 'OK Computer');
       assert.strictEqual(res.body.results[1].artistName, 'Radiohead');
       assert.strictEqual(res.body.results[1].artistId, ARTIST_MBID);
       assert.strictEqual(res.body.results[1].releaseDate, '1997-05-21');
     });
 
-    it('only asks Lidarr for the side MusicBrainz could not answer', async () => {
+    it('adds them to the combined search too', async () => {
       getSettings().lidarr = [lidarrServer];
-      mocks.pop()?.mock.restore();
-      mocks.pop()?.mock.restore();
-      mocks.push(
-        mock.method(LidarrAPI.prototype, 'search', async (term: string) => {
-          lidarrSearches.push(term);
-          return lidarrAnswer.filter((result) => result.album);
-        })
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        'movie:550',
+        `album:${ALBUM_MBID}`,
+      ]);
+    });
+
+    it('asks Lidarr once the first MusicBrainz search fails, not after both', async () => {
+      getSettings().lidarr = [lidarrServer];
+      // The artist search only fails after Lidarr was asked
+      let lidarrAsked = (): void => undefined;
+      const untilLidarrAsked = new Promise<void>((resolve) => {
+        lidarrAsked = resolve;
+      });
+      artistMock.mock.restore();
+      artistMock = mock.method(
+        MusicBrainz.prototype,
+        'searchArtist',
+        async () => {
+          await untilLidarrAsked;
+          throw BUSY;
+        }
       );
+      lidarrSearch = async () => {
+        lidarrAsked();
+        return lidarrAnswer;
+      };
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        `album:${ALBUM_MBID}`,
+      ]);
+    });
+
+    it('only asks Lidarr for the albums MusicBrainz could not answer', async () => {
+      getSettings().lidarr = [lidarrServer];
+      artistMock.mock.restore();
 
       const agent = await login();
       const res = await agent.get('/search?query=radiohead&type=music');
@@ -711,29 +772,68 @@ describe('GET /search (music)', () => {
       assert.strictEqual(res.status, 200);
       assert.deepStrictEqual(lidarrSearches, ['radiohead']);
       // The artist still comes from MusicBrainz, the album from Lidarr
-      assert.deepStrictEqual(
-        res.body.results.map(
-          (result: { mediaType: string }) => result.mediaType
-        ),
-        ['artist', 'album']
-      );
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        `album:${ALBUM_MBID}`,
+      ]);
       assert.strictEqual(res.body.results[0].score, 100);
+      assert.strictEqual(res.body.results[1].score, 99);
+    });
+
+    it('only asks Lidarr for the artists MusicBrainz could not answer', async () => {
+      getSettings().lidarr = [lidarrServer];
+      albumMock.mock.restore();
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      // The album still comes from MusicBrainz, the artist from Lidarr
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        `album:${ALBUM_MBID}`,
+      ]);
+      assert.strictEqual(res.body.results[1].score, 90);
+    });
+
+    it('keeps the Lidarr answer, so the same search does not ask again', async () => {
+      getSettings().lidarr = [lidarrServer];
+
+      const agent = await login();
+      await agent.get('/search?query=radiohead&type=music');
+      const res = await agent.get('/search?query=%20Radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(lidarrSearches, ['radiohead']);
+      assert.deepStrictEqual(idsOf(res), [
+        `artist:${ARTIST_MBID}`,
+        `album:${ALBUM_MBID}`,
+      ]);
     });
 
     it('answers with nothing when Lidarr cannot search either', async () => {
       getSettings().lidarr = [lidarrServer];
-      mocks.pop()?.mock.restore();
-      mocks.push(
-        mock.method(LidarrAPI.prototype, 'search', async () => {
-          throw new Error('connect ECONNREFUSED');
-        })
-      );
+      lidarrSearch = async () => {
+        throw new Error('connect ECONNREFUSED');
+      };
 
       const agent = await login();
       const res = await agent.get('/search?query=radiohead&type=music');
 
       assert.strictEqual(res.status, 200);
       assert.deepStrictEqual(res.body.results, []);
+    });
+
+    it('answers with nothing, without asking, when no Lidarr server is the default', async () => {
+      getSettings().lidarr = [{ ...lidarrServer, isDefault: false }];
+
+      const agent = await login();
+      const res = await agent.get('/search?query=radiohead&type=music');
+
+      assert.strictEqual(res.status, 200);
+      assert.deepStrictEqual(res.body.results, []);
+      assert.deepStrictEqual(lidarrSearches, []);
     });
   });
 });

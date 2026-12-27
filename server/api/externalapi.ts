@@ -64,6 +64,9 @@ export interface ExternalAPIOptions {
   serviceKey?: string;
   // Wait before asking a busy public catalog again, in ms (tests use 0)
   busyRetryDelay?: number;
+  // Times a busy public catalog is asked again before the request fails,
+  // for a client that has somewhere else to ask. Defaults to BUSY_RETRIES.
+  busyRetries?: number;
 }
 
 class ExternalAPI {
@@ -73,6 +76,7 @@ class ExternalAPI {
   private service: string;
   private publicCatalog: boolean;
   private busyRetryDelay: number;
+  private busyRetries: number;
 
   constructor(
     baseUrl: string,
@@ -94,6 +98,7 @@ class ExternalAPI {
     this.service = options.serviceKey ?? getServiceKey(baseUrl);
     this.publicCatalog = options.publicCatalog ?? false;
     this.busyRetryDelay = options.busyRetryDelay ?? BUSY_RETRY_DELAY;
+    this.busyRetries = options.busyRetries ?? BUSY_RETRIES;
 
     if (this.publicCatalog) {
       // Registered before the rate limiter, so it runs after a queued
@@ -169,7 +174,7 @@ class ExternalAPI {
       try {
         return await request();
       } catch (e) {
-        if (attempt >= BUSY_RETRIES || !isBusyAnswer(e)) {
+        if (attempt >= this.busyRetries || !isBusyAnswer(e)) {
           throw e;
         }
 

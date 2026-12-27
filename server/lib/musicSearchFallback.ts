@@ -1,3 +1,4 @@
+import { UUID_REGEX } from '@server/api/musicbrainz';
 import type {
   MbAlbumDetails,
   MbArtistDetails,
@@ -12,7 +13,26 @@ import logger from '@server/logger';
 // that order among results it does not otherwise prefer.
 const TOP_SCORE = 100;
 
-const MB_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// How long a Lidarr search answer is kept: MusicBrainz refuses searches for
+// minutes at a time, so the same search typed again (or asked by the combined
+// search and then the music filter) does not wait on both services again.
+const FALLBACK_TTL_MS = 15 * 60_000;
+// Answers kept at most; the oldest is dropped first
+const FALLBACK_CACHE_SIZE = 200;
+
+export interface MusicSearchFallback {
+  albums: MbAlbumDetails[];
+  artists: MbArtistDetails[];
+}
+
+const fallbackCache = new Map<
+  string,
+  { until: number; answer: Promise<MusicSearchFallback | undefined> }
+>();
+
+export const resetMusicSearchFallbackCache = (): void => {
+  fallbackCache.clear();
+};
 
 const scoreAt = (index: number): number => Math.max(TOP_SCORE - index, 1);
 
@@ -24,7 +44,7 @@ export const mapLidarrAlbum = (
   album: NonNullable<LidarrSearchResult['album']>,
   index: number
 ): MbAlbumDetails | undefined => {
-  if (!MB_ID.test(album.foreignAlbumId ?? '')) {
+  if (!UUID_REGEX.test(album.foreignAlbumId ?? '')) {
     return undefined;
   }
 
@@ -38,7 +58,7 @@ export const mapLidarrAlbum = (
     'secondary-types': album.secondaryTypes ?? [],
     'first-release-date': album.releaseDate?.slice(0, 10) ?? '',
     'artist-credit':
-      artist && MB_ID.test(artist.foreignArtistId ?? '')
+      artist && UUID_REGEX.test(artist.foreignArtistId ?? '')
         ? [
             {
               name: artist.artistName,
@@ -62,7 +82,7 @@ export const mapLidarrArtist = (
   artist: NonNullable<LidarrSearchResult['artist']>,
   index: number
 ): MbArtistDetails | undefined => {
-  if (!MB_ID.test(artist.foreignArtistId ?? '')) {
+  if (!UUID_REGEX.test(artist.foreignArtistId ?? '')) {
     return undefined;
   }
 
@@ -70,25 +90,18 @@ export const mapLidarrArtist = (
     id: artist.foreignArtistId,
     score: scoreAt(index),
     name: artist.artistName,
-    type: artist.artistType === 'Person' ? 'Person' : 'Group',
+    // Lidarr names more types than the two MusicBrainz searches are typed
+    // with (Orchestra, Choir, Character, Other); they are shown as they are
+    type: (artist.artistType || 'Group') as MbArtistDetails['type'],
     'sort-name': artist.sortName ?? artist.artistName,
     disambiguation: artist.disambiguation || undefined,
   };
 };
 
-/**
- * Searches albums and artists through the default Lidarr server, for when
- * MusicBrainz cannot answer a search. Undefined when there is no Lidarr
- * server or it cannot answer either.
- */
-export const searchLidarrMetadata = async (
+const askLidarr = async (
   query: string
-): Promise<
-  { albums: MbAlbumDetails[]; artists: MbArtistDetails[] } | undefined
-> => {
-  const settings = getSettings();
-  const server =
-    settings.lidarr.find((lidarr) => lidarr.isDefault) ?? settings.lidarr[0];
+): Promise<MusicSearchFallback | undefined> => {
+  const server = getSettings().lidarr.find((lidarr) => lidarr.isDefault);
 
   if (!server?.hostname) {
     return undefined;
@@ -127,4 +140,48 @@ export const searchLidarrMetadata = async (
     });
     return undefined;
   }
+};
+
+/**
+ * Searches albums and artists through the default Lidarr server, for when
+ * MusicBrainz cannot answer a search. Undefined when there is no default
+ * Lidarr server or it cannot answer either. An answer that found something
+ * is kept for a while; an empty or failed one is asked again.
+ */
+export const searchLidarrMetadata = (
+  query: string
+): Promise<MusicSearchFallback | undefined> => {
+  const key = query.trim().toLowerCase();
+  const cached = fallbackCache.get(key);
+
+  if (cached && cached.until > Date.now()) {
+    return cached.answer;
+  }
+
+  const entry = {
+    until: Date.now() + FALLBACK_TTL_MS,
+    answer: askLidarr(query).then((answer) => {
+      if (!answer || answer.albums.length + answer.artists.length === 0) {
+        // Only while it is still this search's entry
+        if (fallbackCache.get(key) === entry) {
+          fallbackCache.delete(key);
+        }
+      }
+
+      return answer;
+    }),
+  };
+
+  fallbackCache.delete(key);
+  fallbackCache.set(key, entry);
+
+  if (fallbackCache.size > FALLBACK_CACHE_SIZE) {
+    const oldest = fallbackCache.keys().next().value;
+
+    if (oldest !== undefined) {
+      fallbackCache.delete(oldest);
+    }
+  }
+
+  return entry.answer;
 };

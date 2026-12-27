@@ -13077,7 +13077,7 @@ paths:
     get:
       summary: Search for movies, TV shows, people, music or books
       description: |
-        Returns a list of movies, TV shows, or people a JSON object. When a Lidarr server is configured, the first page also holds matching albums and artists from MusicBrainz, and when LazyLibrarian is configured, matching books and authors from OpenLibrary.
+        Returns a list of movies, TV shows, or people a JSON object. When a Lidarr server is configured, the first page also holds matching albums and artists from MusicBrainz, and when LazyLibrarian is configured, matching books and authors from OpenLibrary. While MusicBrainz refuses searches, albums and artists are asked from the default Lidarr server's search instead (Lidarr's metadata service, with the same MusicBrainz IDs), so the query is then sent to Lidarr.
 
         With `type=music` only albums and artists are returned, and with `type=book` only books, plus authors on the first page.
 

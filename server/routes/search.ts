@@ -19,6 +19,7 @@ import {
   getHiddenMediaTypes,
   isResultShown,
 } from '@server/lib/hiddenMediaTypes';
+import type { MusicSearchFallback } from '@server/lib/musicSearchFallback';
 import { searchLidarrMetadata } from '@server/lib/musicSearchFallback';
 import { rankMusicResult } from '@server/lib/musicSearchRank';
 import { searchNarrators } from '@server/lib/narrators';
@@ -60,48 +61,52 @@ export const searchMusic = async ({
   const theAudioDb = new TheAudioDb();
   const offset = (page - 1) * MUSIC_PAGE_SIZE;
 
-  const [albumSearch, artistSearch] = await Promise.allSettled([
-    musicbrainz.searchAlbum({ query, limit: MUSIC_PAGE_SIZE, offset }),
-    musicbrainz.searchArtist({ query, limit: MUSIC_PAGE_SIZE, offset }),
-  ]);
-
-  let albums: MbAlbumResult[] =
-    albumSearch.status === 'fulfilled' ? albumSearch.value : [];
-  let artists: MbArtistResult[] =
-    artistSearch.status === 'fulfilled' ? artistSearch.value : [];
-
   // MusicBrainz sheds search load with 503s for minutes at a time while its
   // lookups keep answering. Lidarr's metadata server answers the same
   // MusicBrainz IDs, so a failed search is asked there instead of showing
   // nothing. Only the first page: Lidarr's search is not paged.
-  if (
-    page === 1 &&
-    (albumSearch.status === 'rejected' || artistSearch.status === 'rejected')
-  ) {
-    const fallback = await searchLidarrMetadata(query);
+  let lidarrSearch: Promise<MusicSearchFallback | undefined> | undefined;
+  const searchLidarr = (): Promise<MusicSearchFallback | undefined> =>
+    (lidarrSearch ??= searchLidarrMetadata(query));
+  const failures: string[] = [];
 
-    if (fallback) {
-      logger.warn('MusicBrainz search failed, used Lidarr search instead', {
-        label: 'Search',
-        query,
-        errorMessage: [albumSearch, artistSearch]
-          .map((search) =>
-            search.status === 'rejected'
-              ? (search.reason as Error)?.message
-              : undefined
-          )
-          .filter(Boolean)
-          .join('; '),
-      });
+  // Lidarr is asked as soon as the first search fails, not once both have:
+  // the two share a rate limit, and waiting for the second would use up the
+  // time the combined search gives music.
+  const orLidarr = <T>(search: Promise<T[]>): Promise<T[] | undefined> =>
+    search.catch((e) => {
+      failures.push(e instanceof Error ? e.message : String(e));
+      if (page === 1) {
+        searchLidarr();
+      }
 
-      if (albumSearch.status === 'rejected') {
-        albums = fallback.albums;
-      }
-      if (artistSearch.status === 'rejected') {
-        artists = fallback.artists;
-      }
-    }
+      return undefined;
+    });
+
+  const [foundAlbums, foundArtists] = await Promise.all([
+    orLidarr<MbAlbumResult>(
+      musicbrainz.searchAlbum({ query, limit: MUSIC_PAGE_SIZE, offset })
+    ),
+    orLidarr<MbArtistResult>(
+      musicbrainz.searchArtist({ query, limit: MUSIC_PAGE_SIZE, offset })
+    ),
+  ]);
+  const fallback =
+    failures.length > 0 && page === 1 ? await searchLidarr() : undefined;
+
+  if (failures.length > 0) {
+    // At debug: a pause of MusicBrainz searching is already warned about
+    // once, and this is logged for every search typed meanwhile
+    logger.debug(
+      fallback
+        ? 'MusicBrainz search failed, used Lidarr search instead'
+        : 'MusicBrainz search failed',
+      { label: 'Search', query, errorMessage: failures.join('; ') }
+    );
   }
+
+  const albums = foundAlbums ?? fallback?.albums ?? [];
+  const artists = foundArtists ?? fallback?.artists ?? [];
 
   const albumIds = albums.map((album) => album.id);
 
